@@ -24,6 +24,7 @@ Share a reel, a video or a voice memo. Get back a clean, timestamped transcript 
 
 - **Share anything with a voice in it.** An Instagram reel, a TikTok, a YouTube video, a voice memo or a file. Jot fetches it, listens and writes it down.
 - **Timestamps you can tap.** Every line keeps its time, so you can jump straight to the bit you want.
+- **Who said what.** In a conversation, an interview or a podcast, Jot tells the voices apart and puts a name above each turn. Tap a name to say who it is. Remember the voice, and Jot names it for you the next time it hears it, your own included.
 - **Search everything you've ever jotted.** One search field over every transcript, with Links, Voice and Files filters.
 - **Send to Claude.** One button hands the transcript to the Claude app, as text or as a file.
 - **Record in the app.** Tap the mic, talk, stop. It keeps recording with the screen locked.
@@ -53,6 +54,8 @@ flowchart LR
 3. **On the Mac.** A menu-bar app watches the iCloud library for requests, does the work and pushes to the phone through APNs, straight from the Mac, with no server.
 
 **A proofread.** An optional pass with Claude Haiku fixes misheard names and terms. It keeps what Whisper actually heard alongside, so nothing is silently rewritten ([`Cleanup.swift`](JotKit/Sources/JotCore/Cleanup.swift)).
+
+**Who's speaking.** On the runner, [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) runs pyannote's segmentation model and a 3D-Speaker voice model to split the audio by voice. Every word goes to the voice that covers most of it, and lines never run across two people. Voice memos get the same treatment through "Who's speaking? Listen in the cloud", which uploads the audio to a draft release in the private repo for the runner to fetch and delete. Each voice also comes back with a print: 512 numbers, about 1.4 KB. If you choose to remember a voice, its print stays on your phone and goes out with your cloud runs, and the runner names any voice that matches closely (cosine similarity of 0.6 or more). The bar is set high, so a stranger is left as "Speaker 2" rather than named as a friend. Remembered voices can be forgotten in Settings › Cloud fetch ([`transcribe.py`](server/transcribe.py)).
 
 **A headline.** Each transcript gets a short title written on device by Apple's Foundation Models, from the caption and what was said.
 
@@ -156,11 +159,12 @@ swift run --package-path JotKit jot read https://www.youtube.com/watch?v=…
 3. Open `Jot.xcodeproj`, then change the team, the bundle IDs (`com.kezlahd.jot…`), the App Group and the iCloud container to your own.
 4. Build the **Jot** scheme for iPhone or My Mac.
 
-Cloud fetch is optional. Put [`server/fetch.yml`](server/fetch.yml) in a private repo of your own as `.github/workflows/fetch.yml`, then paste a fine-grained token (Actions read and write, that repo only) into Settings › Cloud fetch.
+Cloud fetch is optional. Put [`server/fetch.yml`](server/fetch.yml) in a private repo of your own as `.github/workflows/fetch.yml`, then paste a fine-grained token (Actions and Contents read and write, that repo only; Contents is for uploading voice memos) into Settings › Cloud fetch.
 
 ## Credits
 
 - [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and [faster-whisper](https://github.com/SYSTRAN/faster-whisper) do the listening; [yt-dlp](https://github.com/yt-dlp/yt-dlp) does the fetching.
+- [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), with [pyannote](https://github.com/pyannote/pyannote-audio)'s segmentation model and [3D-Speaker](https://github.com/modelscope/3D-Speaker)'s ERes2Net, tells the voices apart.
 - [ThinkingOrbsKit](https://github.com/Jakubantalik/Libraries.dev) by Jakub Antalik (MIT), vendored unchanged in `App/ThinkingOrbsKit`.
 - Onest and Martian Mono, under the SIL Open Font License.
 
