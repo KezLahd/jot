@@ -91,6 +91,8 @@ public struct Pipeline: Sendable {
         if read.duration == nil { read.duration = segments.last?.end }
         if read.title.isEmpty { read.title = Read.title(fromOpening: segments) ?? "\(read.site ?? "Untitled") post" }
         read.cleanedBy = c.cleaned
+        read.voicePrints = c.prints
+        read.speakerNames = c.names.flatMap { $0.contains { !$0.isEmpty } ? $0 : nil }
         read = await Cleanup.apply(to: read)
         read.summary = await Headline.make(for: read)
         try read.write(to: readsFolder.appending(path: id, directoryHint: .isDirectory))
@@ -106,6 +108,9 @@ public struct Pipeline: Sendable {
         out.model = c.model ?? "faster-whisper-\(CloudFetcher.carefulModel)"
         out.language = c.language ?? read.language
         out.cleanedBy = c.cleaned
+        // The voices are numbered afresh, so old names would land on the wrong people. Keep only what was recognised.
+        out.voicePrints = c.prints
+        out.speakerNames = c.names.flatMap { $0.contains { !$0.isEmpty } ? $0 : nil }
         out = await Cleanup.apply(to: out)
         try out.write(to: readsFolder.appending(path: read.id, directoryHint: .isDirectory))
         return out

@@ -22,6 +22,44 @@ public enum CloudShared {
         }
     }
 
+    // MARK: Remembered voices
+
+    /// Voices you've asked Jot to remember, oldest first: a name and a voice print from the runner. Kept on this
+    /// device, and sent with each cloud run so the runner can put those names on the voices it recognises.
+    /// Up to three prints per name (a voice sounds a little different from room to room), thirty in all.
+    public static var voices: [(name: String, print: String)] {
+        get {
+            (defaults.array(forKey: "voices") as? [[String]] ?? []).compactMap { $0.count == 2 ? ($0[0], $0[1]) : nil }
+        }
+        set { defaults.set(newValue.map { [$0.name, $0.print] }, forKey: "voices") }
+    }
+
+    /// The names remembered, most recently added first.
+    public static var rememberedNames: [String] {
+        var seen = Set<String>()
+        return voices.reversed().map(\.name).filter { seen.insert($0.lowercased()).inserted }
+    }
+
+    public static func remember(_ name: String, print: String) {
+        let name = name.components(separatedBy: .newlines).joined(separator: " ")
+            .replacingOccurrences(of: "\t", with: " ").trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, !print.isEmpty else { return }
+        var all = voices.filter { $0.print != print }
+        all.append((name, print))
+        let mine = all.indices.filter { all[$0].name.lowercased() == name.lowercased() }
+        let drop = Set(mine.dropLast(3))
+        all = all.indices.filter { !drop.contains($0) }.map { all[$0] }
+        if all.count > 30 { all.removeFirst(all.count - 30) }
+        voices = all
+    }
+
+    public static func forget(_ name: String) {
+        voices = voices.filter { $0.name.lowercased() != name.lowercased() }
+    }
+
+    /// What the runner's `voices` input gets: one "name<TAB>print" per line.
+    static var voicesInput: String { voices.map { "\($0.name)\t\($0.print)" }.joined(separator: "\n") }
+
     private static var base: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
          kSecAttrAccessGroup as String: Inbox.appGroup, kSecUseDataProtectionKeychain as String: true]
@@ -65,6 +103,7 @@ public enum CloudDispatch {
         var inputs = ["url": link, "id": runName, "transcribe": transcribe ? "true" : "false"]
         if let device { inputs["device"] = device.token; inputs["sandbox"] = device.sandbox ? "true" : "false" }
         if let model { inputs["model"] = model }
+        if transcribe, !CloudShared.voicesInput.isEmpty { inputs["voices"] = CloudShared.voicesInput }
         req.httpBody = try JSONSerialization.data(withJSONObject: ["ref": "main", "return_run_details": true, "inputs": inputs])
         // GitHub now and then answers a good token with a passing 404 or 5xx; nothing was started, so try again.
         var data = Data(), code = 0

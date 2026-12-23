@@ -288,12 +288,30 @@ struct CloudSettingsView: View {
                         Text(result).font(.onest(13)).foregroundStyle(Color.jInk).fixedSize(horizontal: false, vertical: true)
                     }
 
+                    if !store.rememberedVoices.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Remembered voices").font(.onest(13, .semibold)).foregroundStyle(Color.jInk)
+                            Text("The cloud names these for you when it hears them. Each is a voice print kept on this iPhone, sent only with your own cloud runs.")
+                                .font(.onest(12)).foregroundStyle(Color.jMute).fixedSize(horizontal: false, vertical: true)
+                            ForEach(store.rememberedVoices, id: \.self) { name in
+                                HStack {
+                                    Text(name).font(.onest(15, .semibold)).foregroundStyle(Color.jInk)
+                                    Spacer()
+                                    Button("Forget", role: .destructive) { store.forgetVoice(name) }
+                                        .font(.onest(13, .semibold))
+                                }
+                            }
+                        }
+                        .padding(14)
+                        .background(Color.jSurface, in: RoundedRectangle(cornerRadius: 14))
+                    }
+
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Making the token").font(.onest(13, .semibold)).foregroundStyle(Color.jInk)
                         Text("""
                         1. github.com → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token.
                         2. Repository access: Only select repositories → jot-fetcher.
-                        3. Permissions → Actions: Read and write. Nothing else.
+                        3. Permissions → Actions: Read and write, and Contents: Read and write (Contents lets voice memos go up to find who's speaking). Nothing else.
                         4. Copy the token and paste it above.
                         """)
                         .font(.onest(13)).foregroundStyle(Color.jMute)

@@ -8,8 +8,10 @@ public struct Read: Codable, Sendable, Equatable {
         public var text: String
         /// What Whisper actually wrote, when the cleanup pass fixed a misheard word in this line.
         public var heard: String?
-        public init(start: Double, end: Double, text: String, heard: String? = nil) {
-            self.start = start; self.end = end; self.text = text; self.heard = heard
+        /// Who said it, 0, 1, 2… in the order they first talk. Nil when only one voice was heard.
+        public var speaker: Int?
+        public init(start: Double, end: Double, text: String, heard: String? = nil, speaker: Int? = nil) {
+            self.start = start; self.end = end; self.text = text; self.heard = heard; self.speaker = speaker
         }
     }
 
@@ -36,6 +38,15 @@ public struct Read: Codable, Sendable, Equatable {
     public var summary: String?
     /// The model that proofread the transcript (see Cleanup), or nil if Whisper's words stand as they are.
     public var cleanedBy: String? = nil
+    /// Names given to the voices, by speaker number. Empty or missing ones show as "Speaker 1", "Speaker 2"…
+    public var speakerNames: [String]? = nil
+    /// A voice print per speaker from the cloud runner, so a voice can be remembered and named for you next time.
+    public var voicePrints: [String]? = nil
+
+    /// The print for a speaker, if the runner made one.
+    public func voicePrint(_ speaker: Int) -> String? {
+        voicePrints.flatMap { speaker < $0.count && !$0[speaker].isEmpty ? $0[speaker] : nil }
+    }
 
     public var displayTitle: String { summary ?? title }
 
@@ -88,6 +99,31 @@ public struct Read: Codable, Sendable, Equatable {
         return cut.trimmingCharacters(in: CharacterSet(charactersIn: " ,.;:-")) + "…"
     }
 
+    /// How many voices were told apart: 0 when the transcript has no speakers.
+    public var speakerCount: Int {
+        segments.compactMap(\.speaker).max().map { $0 + 1 } ?? 0
+    }
+
+    /// "Sam", or "Speaker 2" until it's been named.
+    public func speakerName(_ speaker: Int) -> String {
+        let name = speakerNames.flatMap { speaker < $0.count ? $0[speaker] : nil }?.trimmingCharacters(in: .whitespaces) ?? ""
+        return name.isEmpty ? "Speaker \(speaker + 1)" : name
+    }
+
+    /// Names a voice. An empty name goes back to "Speaker n".
+    public mutating func name(speaker: Int, _ name: String) {
+        var names = speakerNames ?? []
+        while names.count <= speaker { names.append("") }
+        names[speaker] = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        speakerNames = names.contains { !$0.isEmpty } ? names : nil
+    }
+
+    /// Whether this line starts a new speaker's turn, so the name is shown above it.
+    public func startsTurn(_ i: Int) -> Bool {
+        guard let who = segments[i].speaker else { return false }
+        return i == 0 || segments[i - 1].speaker != who
+    }
+
     public var wordCount: Int {
         text.split(whereSeparator: \.isWhitespace).count
     }
@@ -101,7 +137,20 @@ public struct Read: Codable, Sendable, Equatable {
         if let duration { meta.append(Read.clock(duration)) }
         if kind == .link { meta.append(source) }
         if !meta.isEmpty { lines += [meta.joined(separator: " · "), ""] }
-        if timestamps {
+        if speakerCount > 1 {
+            // A conversation: each turn under its speaker's name, so it's clear who said what.
+            var turn: [String] = []
+            func close() { if !turn.isEmpty { lines.append(turn.joined(separator: timestamps ? "\n" : " ")); turn = [] } }
+            for (i, seg) in segments.enumerated() {
+                if startsTurn(i) || (i > 0 && segments[i - 1].speaker != nil && seg.speaker == nil) {
+                    close()
+                    if i > 0 { lines.append("") }
+                    if let who = seg.speaker { lines.append("**\(speakerName(who)):**") }
+                }
+                turn.append(timestamps ? "[\(Read.clock(seg.start))] \(seg.text)" : seg.text)
+            }
+            close()
+        } else if timestamps {
             lines += segments.map { "[\(Read.clock($0.start))] \($0.text)" }
         } else {
             lines.append(text)

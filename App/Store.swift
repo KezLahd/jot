@@ -16,6 +16,8 @@ final class Store {
     /// Shared files being transcribed on this device, shown in the list like requests.
     private(set) var localJobs: [Request] = []
     var message: String?
+    /// Names of the voices Jot recognises by itself on cloud runs (see CloudShared.voices).
+    var rememberedVoices = CloudShared.rememberedNames
     /// A Read to open, from a tapped notification.
     var openReadID: String?
 
@@ -76,9 +78,18 @@ final class Store {
             if let token = AppDelegate.token { PhoneDevice.save(token: token, in: library) }
             AppDelegate.onOpen = { [weak self] id in self?.openReadID = id }
             openReadID = AppDelegate.pendingRead
+            #if DEBUG
+            // Screenshots: `simctl launch … -openRead <id>` opens that transcript.
+            if let id = UserDefaults.standard.string(forKey: "openRead") { openReadID = id }
+            #endif
             // Nothing runs before launch, so a cloud fetch still marked as running was cut off: release it.
             for var r in library.loadRequests() where r.via == "cloud" && r.state != .failed && r.runID == nil {
-                r.state = .waiting; r.via = nil; r.progress = 0
+                if r.again == true {
+                    // A Listen again cut off before its run started (often mid-upload): say so, so it can be tried again.
+                    r.state = .failed; r.error = "it stopped before the cloud started. Try again."
+                } else {
+                    r.state = .waiting; r.via = nil; r.progress = 0
+                }
                 try? library.save(r)
             }
             #endif
@@ -160,6 +171,29 @@ final class Store {
             message = "Couldn't save the link: \(error.localizedDescription)"
             return false
         }
+    }
+
+    /// Names a voice in a transcript (empty goes back to "Speaker n"). Saved with the Read, so it syncs.
+    /// Names a voice in one transcript. With `remember`, the voice's print is kept too, so the runner names it
+    /// from then on wherever it hears it.
+    func name(_ read: Read, speaker: Int, _ name: String, remember: Bool = false) {
+        guard let library else { return }
+        if remember, let print = read.voicePrint(speaker) {
+            CloudShared.remember(name, print: print)
+            rememberedVoices = CloudShared.rememberedNames
+        }
+        let folder = library.folder(for: read)
+        do {
+            var fresh = try Read.load(from: folder)
+            fresh.name(speaker: speaker, name)
+            try fresh.write(to: folder)
+        } catch { message = "Couldn't save the name: \(error.localizedDescription)" }
+        reload()
+    }
+
+    func forgetVoice(_ name: String) {
+        CloudShared.forget(name)
+        rememberedVoices = CloudShared.rememberedNames
     }
 
     func delete(_ read: Read) {
@@ -373,10 +407,13 @@ final class Store {
     var listenAgainError: [String: String] { Dictionary(againRequests.filter { $0.again == true && $0.state == .failed }.map { ($0.id, $0.error ?? "") }, uniquingKeysWith: { a, _ in a }) }
 
     /// Has the cloud fetch the link again and transcribe it with the larger model (and beam search), which
-    /// hears fast, mumbled or noisy speech far better than the quick first pass. The lines are swapped in when
-    /// it's done, and a notification says so. Links only: files and voice memos have nothing to re-fetch.
+    /// hears fast, mumbled or noisy speech far better than the quick first pass, and tells the voices apart.
+    /// The lines are swapped in when it's done, and a notification says so. Voice memos and files are uploaded
+    /// to the runner first (the phone has the only copy of the audio).
     func listenAgain(_ read: Read) {
-        guard let library, let cloud = CloudSettings.fetcher, read.kind == .link, let link = URL(string: read.source) else { return }
+        guard let library, let cloud = CloudSettings.fetcher else { return }
+        let audio = read.kind == .file ? audioURL(for: read) : nil
+        guard read.kind == .link ? URL(string: read.source) != nil : audio != nil else { return }
         var request = Request(id: read.id, link: read.source, created: .now)
         request.again = true
         request.via = "cloud"
@@ -386,12 +423,21 @@ final class Store {
         try? library.save(request)
         reload()
         Task {
+            var uploaded: Int?
             do {
-                request.runID = try await cloud.dispatch(link, runName: read.id, transcribe: true,
+                var link = URL(string: read.source)
+                if read.kind == .file, let audio {
+                    let asset = try await cloud.upload(audio, as: "\(read.id).\(audio.pathExtension.isEmpty ? "m4a" : audio.pathExtension)")
+                    uploaded = asset
+                    link = CloudFetcher.uploadLink(asset)
+                    request.link = link!.absoluteString  // collecting the run needs it, not the file name
+                }
+                request.runID = try await cloud.dispatch(link!, runName: read.id, transcribe: true,
                                                          device: CloudShared.pushDevice, model: CloudFetcher.carefulModel)
                 request.updated = .now
                 try? library.save(request)
             } catch {
+                if let uploaded { await cloud.deleteUpload(uploaded) }
                 request.state = .failed
                 request.error = error.localizedDescription
                 try? library.save(request)

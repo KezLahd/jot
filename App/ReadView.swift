@@ -24,6 +24,9 @@ struct ReadView: View {
     @State private var showSend = false
     @State private var copied = false
     @State private var hit = 0
+    /// The voice being renamed, and the name typed so far.
+    @State private var naming: Int?
+    @State private var newName = ""
     @AppStorage("includeTimestamps") private var timestamps = true
     @AppStorage("sendAsFile") private var asFile = false
 
@@ -45,6 +48,7 @@ struct ReadView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 meta.padding(.top, 8)
                 original.padding(.top, 6)
+                voices.padding(.top, 6)
                 actions.padding(.leading, Inset.edge - Inset.text).padding(.top, 16).padding(.bottom, 10)
                 #if os(iOS)
                 // Up here with the other actions, where it's seen before you start reading.
@@ -52,6 +56,9 @@ struct ReadView: View {
                 #endif
                 VStack(alignment: .leading, spacing: 14) {
                     ForEach(Array(read.segments.enumerated()), id: \.offset) { i, seg in
+                        if read.startsTurn(i), let who = seg.speaker {
+                            speaker(who).padding(.top, i == 0 ? 0 : 8)
+                        }
                         SegmentRow(segment: seg, isNow: player.isNear(seg), find: find, landed: landed[i] ?? []) {
                             player.play(from: seg.start)
                         }
@@ -124,6 +131,25 @@ struct ReadView: View {
         .animation(.easeInOut(duration: 0.6), value: relistening)
         #endif
         .sheet(isPresented: $showSend) { SendSheet(read: read) }
+        .alert("Who's this?", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
+            TextField("Name", text: $newName)
+                #if os(iOS)
+                .textInputAutocapitalization(.words)
+                #endif
+            if let who = naming, read.voicePrint(who) != nil {
+                Button("Save and remember voice") { store.name(read, speaker: who, newName, remember: true) }
+                Button("Just this time") { store.name(read, speaker: who, newName) }
+            } else {
+                Button("Save") { if let who = naming { store.name(read, speaker: who, newName) } }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            if let who = naming {
+                Text(read.voicePrint(who) != nil
+                     ? "Every line \(read.speakerName(who)) says will show this name. Remember the voice, and Jot names it for you next time it hears it."
+                     : "Every line \(read.speakerName(who)) says will show this name.")
+            }
+        }
         .onAppear { player.load(store.audioURL(for: read), duration: read.duration) }
         .onDisappear { player.stop() }
         #if os(iOS)
@@ -139,9 +165,10 @@ struct ReadView: View {
     }
 
     #if os(iOS)
-    /// Links that haven't had the careful pass yet, with cloud fetch set up and nothing already running.
+    /// Transcripts that haven't had the careful pass yet, with cloud fetch set up and nothing already running.
+    /// Voice memos and files need their audio on this device, since it's uploaded.
     private var canListenAgain: Bool {
-        read.kind == .link && store.cloudReady && !read.model.contains(CloudFetcher.carefulModel)
+        (read.kind == .link || store.audioURL(for: read) != nil) && store.cloudReady && !read.model.contains(CloudFetcher.carefulModel)
             && !store.listeningAgain.contains(read.id)
     }
 
@@ -186,8 +213,9 @@ struct ReadView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "ear").font(.system(size: 16, weight: .semibold))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Didn't catch it all? Listen again").font(.onest(15, .semibold))
-                        Text("Slower and sharper, for fast or mumbled speech")
+                        Text(read.kind == .file ? "Who's speaking? Listen in the cloud" : "Didn't catch it all? Listen again")
+                            .font(.onest(15, .semibold))
+                        Text(read.kind == .file ? "Tells the voices apart, with a sharper listen" : "Sharper, and tells the voices apart")
                             .font(.onest(13)).foregroundStyle(Color.jMute)
                     }
                 }
@@ -229,6 +257,39 @@ struct ReadView: View {
     private func go(_ step: Int, _ proxy: ScrollViewProxy) {
         hit = (hit + step + hits.count) % hits.count
         withAnimation(.snappy(duration: 0.35)) { proxy.scrollTo(hits[hit], anchor: .center) }
+    }
+
+    /// A voice's name above its turn. Tap it to say who it is.
+    private func speaker(_ who: Int) -> some View {
+        Button {
+            newName = read.speakerNames.flatMap { who < $0.count ? $0[who] : nil } ?? ""
+            naming = who
+        } label: {
+            HStack(spacing: 6) {
+                Circle().fill(Self.voiceColor(who)).frame(width: 7, height: 7)
+                Text(read.speakerName(who)).font(.onest(13.5, .semibold)).foregroundStyle(Color.jInk)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 52)  // in line with the words, past the timestamps
+        .accessibilityLabel("\(read.speakerName(who)). Rename")
+    }
+
+    /// A quiet dot per voice so turns are easy to follow; ink and greys, the cyan stays for actions.
+    static func voiceColor(_ who: Int) -> Color {
+        [Color.jInk, Color.jMute, Color.jMute.opacity(0.5), Color.jInk.opacity(0.35)][who % 4]
+    }
+
+    /// "2 voices · Tap a name to say who's who", until every voice has a name.
+    @ViewBuilder private var voices: some View {
+        let n = read.speakerCount
+        if n > 1 {
+            let unnamed = (0..<n).contains { read.speakerName($0).hasPrefix("Speaker ") }
+            Text(unnamed ? "\(n) voices · Tap a name to say who's who" : "\(n) voices")
+                .font(.onest(13.5))
+                .foregroundStyle(Color.jMute)
+        }
     }
 
     private var meta: some View {

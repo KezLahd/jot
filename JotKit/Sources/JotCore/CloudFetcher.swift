@@ -71,6 +71,9 @@ public struct CloudFetcher: Sendable {
         public var model: String?
         /// The model that proofread it on the runner, if it did.
         public var cleaned: String?
+        /// A voice print per speaker, and the names of voices it recognised from the ones you've remembered.
+        public var prints: [String]?
+        public var names: [String]?
     }
 
     public enum RunState: Sendable, Equatable { case running, done }
@@ -147,6 +150,8 @@ public struct CloudFetcher: Sendable {
             out.language = t.language
             out.model = t.model
             out.cleaned = t.cleaned
+            out.prints = t.prints
+            out.names = t.names
         }
         return out
     }
@@ -156,6 +161,8 @@ public struct CloudFetcher: Sendable {
         var model: String?
         var cleaned: String?
         var segments: [Read.Segment]
+        var prints: [String]?
+        var names: [String]?
     }
 
     static func apiError(_ code: Int, repo: String) -> Error {
@@ -163,6 +170,62 @@ public struct CloudFetcher: Sendable {
         case 401: JotError.fetchFailed("the GitHub token was refused. Check it, or paste a new one in Cloud fetch.")
         case 403, 404: JotError.fetchFailed("GitHub can't see \(repo) with this token (HTTP \(code)).")
         default: CloudError(message: "GitHub answered HTTP \(code)", retry: code >= 500)
+        }
+    }
+
+    // MARK: Uploads (voice memos and files going to the runner)
+
+    /// The link a run is given for an uploaded file, instead of a post's link.
+    public static func uploadLink(_ asset: Int) -> URL { URL(string: "upload:\(asset)")! }
+
+    /// Puts a voice memo or file where the runner can fetch it: an asset on a draft release named jot-uploads in the
+    /// private repo. The runner deletes it once it has the audio. Needs the token's Contents permission.
+    public func upload(_ file: URL, as name: String) async throws -> Int {
+        let release = try await uploadsRelease()
+        let safe = name.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: ".-_"))) ?? name
+        var req = URLRequest(url: URL(string: "https://uploads.github.com/repos/\(repo)/releases/\(release)/assets?name=\(safe)")!)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 300
+        let (data, response) = try await URLSession.shared.upload(for: req, fromFile: file)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(code) else { throw CloudFetcher.uploadError(code) }
+        guard let asset = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["id"] as? Int else {
+            throw JotError.fetchFailed("GitHub didn't keep the upload")
+        }
+        return asset
+    }
+
+    /// Drops an upload whose run never started.
+    public func deleteUpload(_ asset: Int) async {
+        _ = try? await api("DELETE", "releases/assets/\(asset)")
+    }
+
+    private func uploadsRelease() async throws -> Int {
+        var req = request("GET", "releases?per_page=100")
+        req.timeoutInterval = 30
+        let (data, response) = try await URLSession.shared.data(for: req)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(code) else { throw CloudFetcher.uploadError(code) }
+        let releases = (try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []
+        if let id = releases.first(where: { $0["name"] as? String == "jot-uploads" })?["id"] as? Int { return id }
+        do {
+            let made = try await api("POST", "releases", body: ["tag_name": "jot-uploads", "name": "jot-uploads", "draft": true,
+                                                                 "body": "Voice memos on their way to the runner. Each is deleted once fetched."])
+            guard let id = made["id"] as? Int else { throw JotError.fetchFailed("GitHub didn't make the uploads release") }
+            return id
+        } catch is JotError {
+            throw CloudFetcher.uploadError(403)  // refused: the token has no Contents permission
+        }
+    }
+
+    static func uploadError(_ code: Int) -> Error {
+        switch code {
+        case 401: JotError.fetchFailed("the GitHub token was refused. Check it, or paste a new one in Cloud fetch.")
+        case 403, 404: JotError.fetchFailed("the GitHub token can't upload. Give it Contents: Read and write on that repo, then try again.")
+        default: CloudError(message: "GitHub answered HTTP \(code) to the upload", retry: code >= 500)
         }
     }
 
